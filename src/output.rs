@@ -23,6 +23,7 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
         Commands::Recent { .. } => "Recent work",
         Commands::Search { .. } => "Search results",
         Commands::Fingerprint => "Source fingerprint",
+        Commands::Rebind { .. } => "Project rebound",
         Commands::Register => "Project registered",
         Commands::Unregister { .. } => "Project registry",
         Commands::Overview { .. } => "Projects",
@@ -50,8 +51,8 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
                 }
             }
         }
-        Commands::Init { .. } | Commands::Register => {
-            let project = if matches!(command, Commands::Register) { &value["project"] } else { value };
+        Commands::Init { .. } | Commands::Register | Commands::Rebind { .. } => {
+            let project = if matches!(command, Commands::Init { .. }) { value } else { &value["project"] };
             field(&mut out, "Project", text(project, "name"));
             field(&mut out, "Root", text(project, "root_path"));
             field(&mut out, "ID", text(project, "id"));

@@ -173,6 +173,32 @@ fn reads_reject_rebinding_and_unsupported_versions() {
 }
 
 #[test]
+fn rebind_moves_binding_only_for_a_moved_root() {
+    let sandbox = Sandbox::new();
+    let old = sandbox.project("before");
+    let old_text = old.to_str().unwrap().to_owned();
+    let revision = Store::open(&old).unwrap().project().unwrap().revision;
+    assert!(Store::rebind(&old, &old_text).is_err(), "already bound");
+
+    // A copy keeps the old root alive, so it must not be rebound.
+    let copy = sandbox.0.join("copy");
+    fs::create_dir_all(copy.join(".devstate")).unwrap();
+    db(&old).execute(&format!("VACUUM INTO '{}'", copy.join(".devstate/state.db").display()), []).unwrap();
+    assert!(Store::rebind(&copy, &old_text).is_err());
+
+    let moved = sandbox.0.join("after");
+    fs::rename(&old, &moved).unwrap();
+    assert!(Store::open(&moved).is_err());
+    assert!(Store::rebind(&moved, "/not/the/old/root").is_err());
+    assert!(Store::open(&moved).is_err(), "failed rebind changes nothing");
+
+    let project = Store::rebind(&moved, &old_text).unwrap();
+    assert_eq!(project.root_path, moved.to_str().unwrap());
+    assert_eq!(project.revision, revision + 1);
+    assert_eq!(Store::open(&moved).unwrap().project().unwrap().root_path, project.root_path);
+}
+
+#[test]
 fn resume_follows_focus_and_details_keep_usage_unknown() {
     let sandbox = Sandbox::new();
     let root = sandbox.project("alpha");

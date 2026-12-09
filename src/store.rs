@@ -117,7 +117,42 @@ impl Store {
         Self::open_bound(root.as_ref(), true)
     }
 
+    /// Rebind this root's DB after its folder was moved. `from` must equal the
+    /// stored root exactly, and nothing may still live there, so a copied DB is
+    /// never rebound by accident. Bumps the project revision.
+    pub fn rebind(root: impl AsRef<Path>, from: &str) -> Result<Project> {
+        let store = Self::open_unbound(root.as_ref(), false)?;
+        let new_root = store.root.to_str().ok_or("project root must have a UTF-8 path")?;
+        let tx = rusqlite::Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
+        let stored: String = tx.query_row(
+            "SELECT root_path FROM project WHERE singleton = 1", [], |row| row.get(0))?;
+        if stored == new_root {
+            return Err("project is already bound to this root; no changes made".into());
+        }
+        if stored != from {
+            return Err(format!("--from does not match the stored root {stored:?}; no changes made").into());
+        }
+        if Path::new(&stored).exists() {
+            return Err("the stored root still exists; rebind only a moved project, init a copy instead; no changes made".into());
+        }
+        tx.execute(
+            "UPDATE project SET root_path = ?1, revision = revision + 1,
+             updated_at = max(CAST(unixepoch('subsec') * 1000 AS INTEGER), updated_at)
+             WHERE singleton = 1",
+            params![new_root],
+        )?;
+        tx.commit()?;
+        store.project()
+    }
+
     fn open_bound(root: &Path, read_only: bool) -> Result<Self> {
+        let store = Self::open_unbound(root, read_only)?;
+        store.project()?;
+        Ok(store)
+    }
+
+    /// Open and check the DB file without checking its root binding.
+    fn open_unbound(root: &Path, read_only: bool) -> Result<Self> {
         let root = canonical_root(root.as_ref())?;
         let state_dir = root.join(".devstate");
         require_directory(&state_dir)?;
@@ -141,7 +176,6 @@ impl Store {
         }
 
         let store = Self { conn, root };
-        store.project()?;
         configure_connection(&store.conn)?;
         if read_only {
             store.conn.pragma_update(None, "query_only", true)?;

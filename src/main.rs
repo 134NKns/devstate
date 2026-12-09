@@ -124,6 +124,10 @@ enum Commands {
     },
     /// Capture source identity without running checks or recording evidence.
     Fingerprint,
+    /// Rebind --root's DB after its folder was moved; --from must equal the old root.
+    Rebind {
+        #[arg(long)] from: String,
+    },
     /// Register --root in --registry; creates a registry when needed.
     Register,
     /// Remove a saved path from --registry, even if the directory is missing.
@@ -207,6 +211,9 @@ fn run(cli: &Cli) -> Result<Value> {
         Commands::Init { name } => {
             let store = Store::init(&cli.root, name)?;
             Ok(serde_json::to_value(store.project()?)?)
+        }
+        Commands::Rebind { from } => {
+            Ok(json!({"rebound_from": from, "project": Store::rebind(&cli.root, from)?}))
         }
         Commands::Register => {
             let path = registry_path(cli, false)?;

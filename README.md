@@ -271,6 +271,10 @@ symlinks, submodules, non-UTF-8 paths and incomplete reads yield unknown identit
   not share state. Root/identity mismatches fail closed.
 - Initialization refuses existing files. Interrupted init can leave an incomplete
   file; inspect and back it up before recovery. No automatic migration/rebinding.
+- After moving a project folder, rebind explicitly:
+  `devstate --root /new/path rebind --from /old/path`. `--from` must equal the
+  stored root, and the old path must no longer exist (a copy is refused; `init`
+  it instead). The project revision increases.
 - Latest checkpoint only; no event/session history, undo or source backup.
   For a live WAL DB use SQLite Online Backup API or `VACUUM INTO`; copying only
   `state.db` is not a reliable live backup.
