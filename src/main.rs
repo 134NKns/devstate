@@ -83,11 +83,16 @@ enum Commands {
         #[arg(long)] revision: i64,
         #[arg(long)] summary: String,
         #[arg(long)] next: String,
-        #[arg(long, default_value = "active", value_parser = ["todo", "active", "blocked"])] status: String,
-        #[arg(long, default_value = "implement")] phase: String,
-        #[arg(long, default_value = "")] blockers: String,
+        /// Omit status, phase or blockers to keep the current value.
+        #[arg(long, value_parser = ["todo", "active", "blocked"])] status: Option<String>,
+        #[arg(long)] phase: Option<String>,
+        #[arg(long)] blockers: Option<String>,
         #[arg(long)] notes: Option<String>,
         #[arg(long)] verification: Option<String>,
+        /// Claim or keep the task under this name; other writers are then rejected.
+        #[arg(long)] owner: Option<String>,
+        /// Override another owner; only with the user's approval.
+        #[arg(long)] takeover: bool,
     },
     /// Finish/cancel a task; clears focus atomically if this task was selected.
     Close {
@@ -98,6 +103,9 @@ enum Commands {
         #[arg(long, default_value = "done", value_parser = ["done", "cancelled"])] status: String,
         /// Explicit reason that verification is not required for this completion.
         #[arg(long)] reason: Option<String>,
+        /// Required when the task has an owner.
+        #[arg(long)] owner: Option<String>,
+        #[arg(long)] takeover: bool,
     },
     /// Record a task's rework and reported token usage; works after close.
     Record {
@@ -208,18 +216,18 @@ fn run(cli: &Cli) -> Result<Value> {
         Commands::Focus { id, revision } => {
             Ok(serde_json::to_value(Store::open(&cli.root)?.set_focus(id.as_deref(), *revision)?)?)
         }
-        Commands::Checkpoint { id, revision, summary, next, status, phase, blockers, notes, verification } => {
+        Commands::Checkpoint { id, revision, summary, next, status, phase, blockers, notes, verification, owner, takeover } => {
             let verification = verification.as_deref().map(serde_json::from_str::<Verification>).transpose()?;
             let result = Store::open(&cli.root)?.checkpoint(Checkpoint {
                 id: id.clone(), expected_revision: *revision, summary: summary.clone(), next_action: next.clone(),
-                status: status.clone(), phase: phase.clone(), blockers: blockers.clone(), notes: notes.clone(), verification,
+                status: status.clone(), phase: phase.clone(), blockers: blockers.clone(), notes: notes.clone(), verification, owner: owner.clone(), takeover: *takeover,
             })?;
             Ok(serde_json::to_value(result)?)
         }
-        Commands::Close { id, revision, project_revision, summary, status, reason } => {
+        Commands::Close { id, revision, project_revision, summary, status, reason, owner, takeover } => {
             let result = Store::open(&cli.root)?.close_task(CloseTask {
                 id: id.clone(), expected_revision: *revision, expected_project_revision: *project_revision,
-                summary: summary.clone(), status: status.clone(), not_required_reason: reason.clone(),
+                summary: summary.clone(), status: status.clone(), not_required_reason: reason.clone(), owner: owner.clone(), takeover: *takeover,
             })?;
             Ok(serde_json::to_value(result)?)
         }
@@ -272,6 +280,12 @@ fn run(cli: &Cli) -> Result<Value> {
                     }
                     let mut value = json!({"project": {"name":resume.project.name,"root_path":resume.project.root_path,"revision":resume.project.revision}, "task": resume.task,
                         "truncated_fields": truncated_fields});
+                    if !resume.handoffs.is_empty() {
+                        value["handoffs"] = serde_json::to_value(resume.handoffs)?;
+                    }
+                    if !resume.owned.is_empty() {
+                        value["owned"] = serde_json::to_value(resume.owned)?;
+                    }
                     if let Some(fallback) = resume.fallback {
                         value["fallback"] = serde_json::to_value(fallback)?;
                     }

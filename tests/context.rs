@@ -110,3 +110,61 @@ fn guide_does_not_require_or_read_project_state() {
     assert_eq!(result["topics"][0]["id"], "limits");
     assert!(result["topics"][0]["content"].as_str().unwrap().contains("NOT implemented"));
 }
+
+#[test]
+fn resume_surfaces_open_handoffs_without_an_id() {
+    let sandbox = Sandbox::new();
+    Store::init(&sandbox.0, "context").unwrap();
+    let conn = Connection::open(sandbox.0.join(".devstate/state.db")).unwrap();
+    for (id, next) in [("focused", "HANDOFF to any: read notes"), ("waiting", "HANDOFF to codex: read notes"), ("other", "keep going")] {
+        conn.execute("INSERT INTO tasks (id, title, next_action) VALUES (?1, ?1, ?2)", params![id, next]).unwrap();
+    }
+    conn.execute("UPDATE project SET focused_task_id = 'focused'", []).unwrap();
+    let resume = cli(&sandbox, &["resume"]);
+    assert_eq!(resume["handoffs"].as_array().unwrap().len(), 1);
+    assert_eq!(resume["handoffs"][0]["id"], "waiting");
+    conn.execute("UPDATE tasks SET next_action = '' WHERE id = 'waiting'", []).unwrap();
+    assert!(cli(&sandbox, &["resume"]).get("handoffs").is_none());
+}
+
+#[test]
+fn checkpoint_keeps_omitted_status_phase_and_blockers() {
+    let sandbox = Sandbox::new();
+    Store::init(&sandbox.0, "context").unwrap();
+    let id = cli(&sandbox, &["create", "--title", "t"])["id"].as_str().unwrap().to_string();
+    let save = |revision: &str, extra: &[&str]| {
+        let mut args = vec!["checkpoint", &id, "--revision", revision, "--summary", "s", "--next", "n"];
+        args.extend_from_slice(extra);
+        cli(&sandbox, &args);
+        cli(&sandbox, &["task", &id])["task"]["checkpoint"].clone()
+    };
+    let task = save("1", &[]);
+    assert_eq!((&task["status"], &task["phase"]), (&"active".into(), &"define".into()));
+    save("2", &["--status", "blocked", "--phase", "review", "--blockers", "need key"]);
+    let task = save("3", &[]);
+    assert_eq!((&task["status"], &task["phase"], &task["blockers"]), (&"blocked".into(), &"review".into(), &"need key".into()));
+    let task = save("4", &["--status", "active"]);
+    assert_eq!((&task["status"], &task["blockers"]), (&"active".into(), &"".into()));
+}
+
+#[test]
+fn owned_task_rejects_other_writers_until_handoff() {
+    let sandbox = Sandbox::new();
+    Store::init(&sandbox.0, "context").unwrap();
+    let id = cli(&sandbox, &["create", "--title", "t"])["id"].as_str().unwrap().to_string();
+    let try_save = |revision: &str, next: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_devstate")).current_dir(&sandbox.0)
+            .args(["checkpoint", &id, "--revision", revision, "--summary", "s", "--next", next])
+            .args(extra).output().unwrap().status.success()
+    };
+    assert!(try_save("1", "n", &["--owner", "a"]));
+    assert_eq!(cli(&sandbox, &["resume"])["owned"][0]["owner"], "a");
+    assert!(!try_save("2", "n", &["--owner", "b"]));
+    assert!(!try_save("2", "n", &[]));
+    assert!(try_save("2", "HANDOFF to any: read notes", &["--owner", "a"]));
+    assert!(cli(&sandbox, &["resume"]).get("owned").is_none());
+    assert!(try_save("3", "n", &["--owner", "b"]));
+    assert!(!try_save("4", "n", &["--owner", "c"]));
+    assert!(try_save("4", "n", &["--owner", "c", "--takeover"]));
+    assert_eq!(cli(&sandbox, &["resume"])["owned"][0]["owner"], "c");
+}

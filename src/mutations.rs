@@ -4,7 +4,7 @@
 use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use crate::fingerprint::SCOPE;
@@ -19,8 +19,6 @@ pub struct NewTask {
     pub spec_path: Option<String>,
 }
 fn task_kind() -> String { "task".into() }
-fn active() -> String { "active".into() }
-fn implementing() -> String { "implement".into() }
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,14 +37,19 @@ pub struct Checkpoint {
     pub expected_revision: i64,
     pub summary: String,
     pub next_action: String,
-    #[serde(default = "active")]
-    pub status: String,
-    #[serde(default = "implementing")]
-    pub phase: String,
-    #[serde(default)]
-    pub blockers: String,
+    /// Omitted keeps the current value; a todo task becomes active.
+    pub status: Option<String>,
+    /// Omitted keeps the current phase.
+    pub phase: Option<String>,
+    /// Omitted keeps current blockers, unless status is set to something other than blocked.
+    pub blockers: Option<String>,
     pub notes: Option<String>,
     pub verification: Option<Verification>,
+    /// Who is working on it. Once set, other writers are rejected until handoff or close.
+    pub owner: Option<String>,
+    /// Override another owner; only on the user's say-so.
+    #[serde(default)]
+    pub takeover: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -59,6 +62,9 @@ pub struct CloseTask {
     pub status: String,
     /// Reaffirmed for this completion; never silently reuse an old exemption.
     pub not_required_reason: Option<String>,
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub takeover: bool,
 }
 
 /// Outcome of one task, recorded by the agent. May be recorded after close.
@@ -99,6 +105,24 @@ const METRICS_TABLE: &str = "CREATE TABLE IF NOT EXISTS task_metrics (
     recorded_at INTEGER NOT NULL,
     CHECK ((rework = 0) = (cause = 'none'))
 ) STRICT";
+
+// Created on first write like task_metrics, so user_version stays 1.
+// ponytail: owner is self-declared and older binaries ignore it; not authentication.
+const OWNER_TABLE: &str = "CREATE TABLE IF NOT EXISTS task_owner (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    owner   TEXT NOT NULL CHECK (length(trim(owner)) BETWEEN 1 AND 80)
+) STRICT";
+
+fn check_owner(tx: &Transaction<'_>, id: &str, owner: Option<&str>, takeover: bool) -> Result<()> {
+    tx.execute_batch(OWNER_TABLE)?;
+    let current: Option<String> = tx.query_row("SELECT owner FROM task_owner WHERE task_id = ?1",
+        params![id], |row| row.get(0)).optional()?;
+    match current {
+        Some(current) if !takeover && owner != Some(current.as_str()) => Err(format!(
+            "task is owned by '{current}'; only that owner may write it (takeover needs the user's approval)").into()),
+        _ => Ok(()),
+    }
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct WriteResult {
@@ -155,7 +179,7 @@ impl Store {
     }
 
     pub fn checkpoint(&mut self, checkpoint: Checkpoint) -> Result<WriteResult> {
-        if !matches!(checkpoint.status.as_str(), "todo" | "active" | "blocked") {
+        if !matches!(checkpoint.status.as_deref(), None | Some("todo" | "active" | "blocked")) {
             return Err("checkpoint status must be todo, active or blocked".into());
         }
         // Capture only when recording actual verification, outside the DB lock.
@@ -176,16 +200,27 @@ impl Store {
         }
         let now = now_ms()?;
         self.write_project(|tx, project| {
+            check_owner(tx, &checkpoint.id, checkpoint.owner.as_deref(), checkpoint.takeover)?;
             let affected = tx.execute(
-                "UPDATE tasks SET status = ?1, phase = ?2, summary = ?3, next_action = ?4,
-                 blockers = ?5, notes = coalesce(?6, notes),
-                 started_at = CASE WHEN ?1 IN ('active','blocked') THEN coalesce(started_at, max(?7, updated_at)) ELSE started_at END,
+                "UPDATE tasks SET status = coalesce(?1, CASE status WHEN 'todo' THEN 'active' ELSE status END),
+                 phase = coalesce(?2, phase), summary = ?3, next_action = ?4,
+                 blockers = coalesce(?5, CASE WHEN coalesce(?1, 'blocked') = 'blocked' THEN blockers ELSE '' END),
+                 notes = coalesce(?6, notes),
+                 started_at = CASE WHEN coalesce(?1, 'active') IN ('active','blocked') THEN coalesce(started_at, max(?7, updated_at)) ELSE started_at END,
                  updated_at = max(?7, updated_at), revision = revision + 1
                  WHERE id = ?8 AND revision = ?9 AND status NOT IN ('done','cancelled')",
                 params![checkpoint.status, checkpoint.phase, checkpoint.summary, checkpoint.next_action,
                     checkpoint.blockers, checkpoint.notes, now, checkpoint.id, checkpoint.expected_revision],
             )?;
             if affected != 1 { return Err("task revision conflict, missing or closed task; read task again".into()); }
+            // Handing work off releases it for the receiver to claim.
+            let handoff = checkpoint.next_action.starts_with("HANDOFF to ");
+            if handoff || (checkpoint.takeover && checkpoint.owner.is_none()) {
+                tx.execute("DELETE FROM task_owner WHERE task_id = ?1", params![checkpoint.id])?;
+            } else if let Some(owner) = &checkpoint.owner {
+                tx.execute("INSERT INTO task_owner (task_id, owner) VALUES (?1, ?2)
+                    ON CONFLICT (task_id) DO UPDATE SET owner = excluded.owner", params![checkpoint.id, owner.trim()])?;
+            }
             if let Some(verification) = &checkpoint.verification {
                 let scope = snapshot.as_ref().map(|snapshot| snapshot.scope);
                 let fingerprint = snapshot.as_ref().map(|snapshot| snapshot.fingerprint.as_str());
@@ -217,6 +252,7 @@ impl Store {
         let now = now_ms()?;
         self.write_project(|tx, project| {
             if project.revision != close.expected_project_revision { return Err("project revision conflict; resume again".into()); }
+            check_owner(tx, &close.id, close.owner.as_deref(), close.takeover)?;
             let changed = tx.execute(
                 "UPDATE tasks SET status = ?1, summary = ?2, next_action = '', blockers = '',
                  phase = CASE WHEN ?1 = 'done' THEN 'deliver' ELSE phase END,
@@ -234,6 +270,7 @@ impl Store {
                     snapshot.as_ref().map(|snapshot| snapshot.scope), close.id, close.expected_revision],
             )?;
             if changed != 1 { return Err("task revision conflict, missing or closed task".into()); }
+            tx.execute("DELETE FROM task_owner WHERE task_id = ?1", params![close.id])?;
             let focused = project.focused_task_id.as_deref() == Some(&close.id);
             if focused {
                 if tx.execute("UPDATE project SET focused_task_id = NULL, revision = revision + 1,

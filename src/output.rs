@@ -124,6 +124,13 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
                     out.push_str("\n  Checkpoint shortened. Use devstate task ID for details.\n");
                 }
             }
+            for handoff in value["handoffs"].as_array().into_iter().flatten() {
+                out.push_str("\n  Waiting handoff\n");
+                resume_candidate(&mut out, handoff);
+            }
+            for item in value["owned"].as_array().into_iter().flatten() {
+                field(&mut out, "Owned", &format!("{} | {} | {}", text(item, "owner"), text(item, "title"), text(item, "id")));
+            }
         }
         Commands::Task { .. } => {
             let task = &value["task"];

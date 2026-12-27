@@ -28,6 +28,7 @@ const TOPICS: &[Topic] = &[
     Topic { id: "start", title: "Start a project", keywords: &["init", "start", "setup", "เริ่ม", "ติดตั้ง"], content: include_str!("../docs/guide/start.md") },
     Topic { id: "resume", title: "Continue focused work", keywords: &["resume", "continue", "focus", "ทำต่อ", "ค้าง", "checkpoint"], content: include_str!("../docs/guide/resume.md") },
     Topic { id: "tasks", title: "Find and inspect tasks", keywords: &["task", "search", "bug", "notes", "ค้น", "บัค", "โน้ต", "รายละเอียด"], content: include_str!("../docs/guide/tasks.md") },
+    Topic { id: "handoff", title: "Hand work to another agent", keywords: &["handoff", "hand off", "delegate", "ส่งงาน", "ส่งต่อ", "รับงาน"], content: include_str!("../docs/guide/handoff.md") },
     Topic { id: "overview", title: "Work across projects", keywords: &["overview", "registry", "register", "global", "หลายโปรเจ", "ทุกโปรเจ"], content: include_str!("../docs/guide/overview.md") },
     Topic { id: "fingerprint", title: "Interpret verification freshness", keywords: &["fingerprint", "verify", "verification", "stale", "เทสต์", "ทดสอบ", "ผลตรวจ"], content: include_str!("../docs/guide/fingerprint.md") },
     Topic { id: "tokens", title: "Keep agent context small", keywords: &["token", "context", "budget", "ประหยัด", "ลด", "usage", "model"], content: include_str!("../docs/guide/tokens.md") },

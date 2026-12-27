@@ -24,13 +24,14 @@ fn new_task(title: &str) -> NewTask {
 }
 fn checkpoint(id: &str, revision: i64) -> Checkpoint {
     Checkpoint { id: id.into(), expected_revision: revision, summary: "API connected".into(),
-        next_action: "Wire frontend".into(), status: "active".into(), phase: "implement".into(),
-        blockers: String::new(), notes: Some("Keep existing contract".into()), verification: None }
+        next_action: "Wire frontend".into(), status: Some("active".into()), phase: Some("implement".into()),
+        blockers: Some(String::new()), notes: Some("Keep existing contract".into()), verification: None, owner: None, takeover: false }
 }
 fn close(id: &str, revision: i64, project_revision: i64) -> CloseTask {
     CloseTask { id: id.into(), expected_revision: revision, expected_project_revision: project_revision,
         summary: "Delivered documented change".into(), status: "done".into(),
-        not_required_reason: Some("Documentation-only change; no runtime check required".into()) }
+        not_required_reason: Some("Documentation-only change; no runtime check required".into()),
+        owner: None, takeover: false }
 }
 
 #[test]
@@ -46,8 +47,8 @@ fn persisted_task_cycle_survives_reopening_and_clears_focus() {
     assert_eq!(resumed.next_action, "Wire frontend");
     let started = sandbox.store().get_task(&created.id).unwrap().unwrap().started_at;
     let mut blocked = checkpoint(&created.id, 2);
-    blocked.status = "blocked".into();
-    blocked.blockers = "Waiting on callback contract".into();
+    blocked.status = Some("blocked".into());
+    blocked.blockers = Some("Waiting on callback contract".into());
     blocked.notes = None;
     sandbox.store().checkpoint(blocked).unwrap();
     let task = sandbox.store().get_task(&created.id).unwrap().unwrap();

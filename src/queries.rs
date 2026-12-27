@@ -29,6 +29,20 @@ pub struct Resume {
     pub task: Option<Checkpoint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<ResumeFallback>,
+    /// Open tasks waiting for a receiver, so a new agent finds them without an ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<ResumeCandidate>,
+    /// Open tasks someone is working on, newest first, at most five.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owned: Vec<OwnedTask>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct OwnedTask {
+    pub id: String,
+    pub owner: String,
+    pub title: String,
+    pub revision: i64,
 }
 
 /// Discovery context only; returning candidates never changes focus.
@@ -329,13 +343,34 @@ impl Store {
                     Some(task)
                 }
             };
-            let fallback = if task.is_none() {
-                let columns = "id, substr(title, 1, 120) AS title, status, revision, updated_at,
+            let columns = "id, substr(title, 1, 120) AS title, status, revision, updated_at,
                     substr(summary, 1, 240) AS summary,
                     substr(next_action, 1, 200) AS next_action,
                     substr(blockers, 1, 200) AS blockers,
                     (length(title) > 120 OR length(summary) > 240
                      OR length(next_action) > 200 OR length(blockers) > 200) AS truncated";
+            // The focused task is already shown in full.
+            let sql = format!("SELECT {columns} FROM tasks
+                WHERE status NOT IN ('done', 'cancelled') AND next_action LIKE 'HANDOFF to %'
+                AND id IS NOT ?1 ORDER BY updated_at DESC, id DESC LIMIT 3");
+            let handoffs = conn.prepare_cached(&sql)?
+                .query_map(params![project.focused_task_id], resume_candidate_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // The table appears on first write; read-only opens never create it.
+            let has_owners: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_owner')",
+                [], |row| row.get(0))?;
+            let owned = if !has_owners { vec![] } else {
+                conn.prepare_cached("SELECT t.id, o.owner, substr(t.title, 1, 120), t.revision
+                    FROM task_owner o JOIN tasks t ON t.id = o.task_id
+                    WHERE t.status NOT IN ('done', 'cancelled')
+                    ORDER BY t.updated_at DESC, t.id DESC LIMIT 5")?
+                    .query_map([], |row| Ok(OwnedTask {
+                        id: row.get(0)?, owner: row.get(1)?, title: row.get(2)?, revision: row.get(3)?,
+                    }))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let fallback = if task.is_none() {
                 let sql = format!("SELECT {columns} FROM tasks
                     WHERE status NOT IN ('done', 'cancelled')
                     ORDER BY updated_at DESC, id DESC LIMIT 4");
@@ -352,7 +387,7 @@ impl Store {
                     !candidates.iter().any(|task| task.id == latest.id));
                 Some(ResumeFallback { reason, candidates, has_more, latest_task })
             } else { None };
-            Ok(Resume { project, task, fallback })
+            Ok(Resume { project, task, fallback, handoffs, owned })
         })
     }
 
