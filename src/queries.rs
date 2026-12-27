@@ -71,6 +71,8 @@ pub struct ResumeCandidate {
 #[derive(Debug, serde::Serialize)]
 pub struct TaskDetails {
     pub checkpoint: Checkpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub notes: String,
     pub git_branch: Option<String>,
     pub git_head: Option<String>,
@@ -356,11 +358,7 @@ impl Store {
             let handoffs = conn.prepare_cached(&sql)?
                 .query_map(params![project.focused_task_id], resume_candidate_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // The table appears on first write; read-only opens never create it.
-            let has_owners: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_owner')",
-                [], |row| row.get(0))?;
-            let owned = if !has_owners { vec![] } else {
+            let owned = if !has_owner_table(conn)? { vec![] } else {
                 conn.prepare_cached("SELECT t.id, o.owner, substr(t.title, 1, 120), t.revision
                     FROM task_owner o JOIN tasks t ON t.id = o.task_id
                     WHERE t.status NOT IN ('done', 'cancelled')
@@ -409,10 +407,15 @@ impl Store {
                  verified_at, input_tokens, output_tokens, usage_status, models_used,
                  created_at, started_at, closed_at FROM tasks WHERE id = ?1"
             );
+            let owner = if has_owner_table(conn)? {
+                conn.query_row("SELECT owner FROM task_owner WHERE task_id = ?1", params![id], |row| row.get(0))
+                    .optional()?
+            } else { None };
             let mut statement = conn.prepare_cached(&sql)?;
             Ok(statement.query_row(params![id], |row| {
                 Ok(TaskDetails {
                     checkpoint: checkpoint_from_row(row)?,
+                    owner: owner.clone(),
                     notes: row.get("notes")?,
                     git_branch: row.get("git_branch")?,
                     git_head: row.get("git_head")?,
@@ -547,6 +550,12 @@ impl Store {
             Ok(TaskPage { items, next_cursor })
         })
     }
+}
+
+// The table appears on first write; read-only opens never create it.
+fn has_owner_table(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_owner')",
+        [], |row| row.get(0))
 }
 
 fn checkpoint_from_row(row: &Row<'_>) -> rusqlite::Result<Checkpoint> {

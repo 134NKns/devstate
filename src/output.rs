@@ -135,6 +135,7 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
         Commands::Task { .. } => {
             let task = &value["task"];
             checkpoint(&mut out, &task["checkpoint"]);
+            if let Some(owner) = task["owner"].as_str() { field(&mut out, "Owner", owner); }
             if task.get("usage_status").is_some() {
             let usage = text(task, "usage_status");
             field(&mut out, "Tokens", &format!("{} total | {} input | {} output | {usage}",

@@ -168,3 +168,19 @@ fn owned_task_rejects_other_writers_until_handoff() {
     assert!(try_save("4", "n", &["--owner", "c", "--takeover"]));
     assert_eq!(cli(&sandbox, &["resume"])["owned"][0]["owner"], "c");
 }
+
+#[test]
+fn handoff_release_ignores_case_and_owner_is_trimmed_and_visible() {
+    let sandbox = Sandbox::new();
+    Store::init(&sandbox.0, "context").unwrap();
+    let id = cli(&sandbox, &["create", "--title", "t"])["id"].as_str().unwrap().to_string();
+    let save = |revision: &str, next: &str, owner: &str| {
+        cli(&sandbox, &["checkpoint", &id, "--revision", revision, "--summary", "s", "--next", next, "--owner", owner]);
+    };
+    save("1", "n", " a ");
+    save("2", "n", " a ");
+    assert_eq!(cli(&sandbox, &["task", &id])["task"]["owner"], "a");
+    save("3", "handoff to any: read notes", "a");
+    assert!(cli(&sandbox, &["task", &id])["task"].get("owner").is_none());
+    save("4", "n", "b");
+}

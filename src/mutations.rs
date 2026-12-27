@@ -114,6 +114,8 @@ const OWNER_TABLE: &str = "CREATE TABLE IF NOT EXISTS task_owner (
 ) STRICT";
 
 fn check_owner(tx: &Transaction<'_>, id: &str, owner: Option<&str>, takeover: bool) -> Result<()> {
+    let owner = owner.map(str::trim);
+    if owner == Some("") { return Err("owner cannot be blank".into()); }
     tx.execute_batch(OWNER_TABLE)?;
     let current: Option<String> = tx.query_row("SELECT owner FROM task_owner WHERE task_id = ?1",
         params![id], |row| row.get(0)).optional()?;
@@ -214,7 +216,8 @@ impl Store {
             )?;
             if affected != 1 { return Err("task revision conflict, missing or closed task; read task again".into()); }
             // Handing work off releases it for the receiver to claim.
-            let handoff = checkpoint.next_action.starts_with("HANDOFF to ");
+            // Case-insensitive like the LIKE query that lists handoffs.
+            let handoff = checkpoint.next_action.get(..11).is_some_and(|start| start.eq_ignore_ascii_case("HANDOFF to "));
             if handoff || (checkpoint.takeover && checkpoint.owner.is_none()) {
                 tx.execute("DELETE FROM task_owner WHERE task_id = ?1", params![checkpoint.id])?;
             } else if let Some(owner) = &checkpoint.owner {
