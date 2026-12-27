@@ -24,6 +24,8 @@ pub struct Project {
 pub struct Store {
     conn: Connection,
     root: PathBuf,
+    /// Working tree the caller is in; differs from `root` in a linked worktree.
+    tree: PathBuf,
 }
 
 impl Store {
@@ -38,10 +40,20 @@ impl Store {
         Ok(result)
     }
 
-    /// Capture source identity under this store's explicitly bound root.
+    /// Current branch and commit of the caller's tree; None outside Git,
+    /// detached or unborn.
+    pub(crate) fn git_position(&self) -> (Option<String>, Option<String>) {
+        let read = |args: &[&str]| crate::fingerprint::git_ok(&self.tree, args).ok()
+            .and_then(|out| String::from_utf8(out).ok())
+            .map(|text| text.trim_end().to_owned())
+            .filter(|text| !text.is_empty() && text.len() <= 1024);
+        (read(&["symbolic-ref", "--short", "-q", "HEAD"]), read(&["rev-parse", "--verify", "-q", "HEAD"]))
+    }
+
+    /// Capture source identity of the caller's working tree.
     pub fn capture_source(&self) -> Result<crate::fingerprint::Snapshot> {
         self.project()?;
-        crate::fingerprint::capture(&self.root)
+        crate::fingerprint::capture(&self.tree)
     }
 
     /// Validate binding and read tasks in the same SQLite snapshot.
@@ -104,7 +116,8 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok(Self { conn, root })
+        let tree = root.clone();
+        Ok(Self { conn, root, tree })
     }
 
     /// Open only an initialized DB under this root. Never create or rebind it.
@@ -153,7 +166,14 @@ impl Store {
 
     /// Open and check the DB file without checking its root binding.
     fn open_unbound(root: &Path, read_only: bool) -> Result<Self> {
-        let root = canonical_root(root.as_ref())?;
+        let tree = canonical_root(root.as_ref())?;
+        // A linked worktree without its own DB shares the main worktree's board.
+        let root = match fs::symlink_metadata(tree.join(".devstate")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                main_worktree(&tree).filter(|main| main.join(".devstate/state.db").exists())
+                    .unwrap_or_else(|| tree.clone()),
+            _ => tree.clone(),
+        };
         let state_dir = root.join(".devstate");
         require_directory(&state_dir)?;
         let db_path = state_dir.join("state.db");
@@ -175,7 +195,7 @@ impl Store {
             ).into());
         }
 
-        let store = Self { conn, root };
+        let store = Self { conn, root, tree };
         configure_connection(&store.conn)?;
         if read_only {
             store.conn.pragma_update(None, "query_only", true)?;
@@ -215,6 +235,16 @@ fn canonical_root(root: &Path) -> Result<PathBuf> {
         return Err("project root must be an existing directory with a UTF-8 path".into());
     }
     Ok(root)
+}
+
+/// The main worktree of `tree`, only when `tree` is the top of a linked one.
+fn main_worktree(tree: &Path) -> Option<PathBuf> {
+    let out = crate::fingerprint::git_ok(tree, &["rev-parse", "--path-format=absolute",
+        "--show-toplevel", "--git-dir", "--git-common-dir"]).ok()?;
+    let mut lines = std::str::from_utf8(&out).ok()?.lines().map(fs::canonicalize);
+    let (top, git_dir, common) = (lines.next()?.ok()?, lines.next()?.ok()?, lines.next()?.ok()?);
+    if top != tree || git_dir == common || common.file_name()? != ".git" { return None; }
+    common.parent().map(Path::to_path_buf)
 }
 
 fn require_directory(path: &Path) -> Result<()> {

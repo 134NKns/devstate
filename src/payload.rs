@@ -8,7 +8,7 @@ pub fn task(mut value: Value, section: &str) -> Value {
     let has_evidence = task["verification_notes"].as_str().is_some_and(|text| !text.is_empty());
     if section != "full" {
         task.retain(|key, _| {
-            key == "checkpoint" || key == "owner" || match section {
+            key == "checkpoint" || key == "owner" || (section == "brief" && matches!(key.as_str(), "git_branch" | "git_head")) || match section {
                 "brief" | "usage" => matches!(key.as_str(), "input_tokens" | "output_tokens" | "usage_status" | "models_used"),
                 "notes" => key == "notes",
                 "evidence" => matches!(key.as_str(), "verification_notes" | "verified_at" | "source_scope" | "source_fingerprint" | "verified_fingerprint"),

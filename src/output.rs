@@ -136,6 +136,9 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
             let task = &value["task"];
             checkpoint(&mut out, &task["checkpoint"]);
             if let Some(owner) = task["owner"].as_str() { field(&mut out, "Owner", owner); }
+            if let Some(head) = task["git_head"].as_str() {
+                field(&mut out, "Git", &format!("{} {head}", task["git_branch"].as_str().unwrap_or("detached")));
+            }
             if task.get("usage_status").is_some() {
             let usage = text(task, "usage_status");
             field(&mut out, "Tokens", &format!("{} total | {} input | {} output | {usage}",

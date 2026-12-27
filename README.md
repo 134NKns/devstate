@@ -10,7 +10,7 @@ own SQLite database. An optional registry shows project summaries without mixing
 their task state. No account, model API, embeddings or hosted database required.
 
 State is **machine-local**: it does not sync through Git or between machines or
-teammates. Each clone/worktree keeps its own task ledger. Devstate tracks work;
+teammates. Each clone keeps its own task ledger; linked worktrees share the main one. Devstate tracks work;
 cross-task rationale and gotchas can stay in repository docs or a separate memory
 tool. No memory-tool integration is required.
 
@@ -278,8 +278,10 @@ symlinks, submodules, non-UTF-8 paths and incomplete reads yield unknown identit
 
 ## Storage and limits
 
-- One local SQLite DB per working directory, schema draft v1. Clones/worktrees do
-  not share state. Root/identity mismatches fail closed.
+- One local SQLite DB per project, schema draft v1. A linked Git worktree without
+  its own `.devstate` uses the main worktree's DB; fingerprints and the recorded
+  branch/commit still come from the worktree you pass as `--root`. Separate clones
+  do not share state. Root/identity mismatches fail closed.
 - Initialization refuses existing files. Interrupted init can leave an incomplete
   file; inspect and back it up before recovery. No automatic migration/rebinding.
 - After moving a project folder, rebind explicitly:

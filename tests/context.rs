@@ -184,3 +184,31 @@ fn handoff_release_ignores_case_and_owner_is_trimmed_and_visible() {
     assert!(cli(&sandbox, &["task", &id])["task"].get("owner").is_none());
     save("4", "n", "b");
 }
+
+#[test]
+fn linked_worktree_shares_the_board_and_records_its_own_branch() {
+    let sandbox = Sandbox::new();
+    let main = sandbox.0.join("main");
+    let linked = sandbox.0.join("linked");
+    fs::create_dir(&main).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").current_dir(&main)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&["worktree", "add", "-q", "-b", "side", linked.to_str().unwrap()]);
+    Store::init(&main, "context").unwrap();
+    let at = |root: &PathBuf, args: &[&str]| {
+        let mut all = vec!["--root", root.to_str().unwrap()];
+        all.extend_from_slice(args);
+        cli(&sandbox, &all)
+    };
+    let id = at(&linked, &["create", "--title", "t"])["id"].as_str().unwrap().to_string();
+    at(&linked, &["checkpoint", &id, "--revision", "1", "--summary", "s", "--next", "n"]);
+    let task = at(&main, &["task", &id])["task"].clone();
+    assert_eq!(task["git_branch"], "side");
+    assert_eq!(task["git_head"].as_str().unwrap().len(), 40);
+    assert!(!linked.join(".devstate").exists());
+    fs::write(linked.join("new.txt"), "x").unwrap();
+    assert_ne!(at(&linked, &["fingerprint"])["fingerprint"], at(&main, &["fingerprint"])["fingerprint"]);
+}

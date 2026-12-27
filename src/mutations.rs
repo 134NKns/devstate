@@ -201,6 +201,7 @@ impl Store {
             }
         }
         let now = now_ms()?;
+        let (branch, head) = self.git_position();
         self.write_project(|tx, project| {
             check_owner(tx, &checkpoint.id, checkpoint.owner.as_deref(), checkpoint.takeover)?;
             let affected = tx.execute(
@@ -215,6 +216,8 @@ impl Store {
                     checkpoint.blockers, checkpoint.notes, now, checkpoint.id, checkpoint.expected_revision],
             )?;
             if affected != 1 { return Err("task revision conflict, missing or closed task; read task again".into()); }
+            tx.execute("UPDATE tasks SET git_branch = ?1, git_head = ?2 WHERE id = ?3",
+                params![branch, head, checkpoint.id])?;
             // Handing work off releases it for the receiver to claim.
             // Case-insensitive like the LIKE query that lists handoffs.
             let handoff = checkpoint.next_action.get(..11).is_some_and(|start| start.eq_ignore_ascii_case("HANDOFF to "));

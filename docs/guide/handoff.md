@@ -12,6 +12,6 @@ open: unknowns, risks
 --notes replaces all notes: carry forward what still holds. Point to files instead of pasting them.
 Receive: resume lists waiting work in task or handoffs (newest 3), no ID needed. If one is for you and fits your request, run task ID --section notes, then claim BEFORE working: checkpoint ID --revision REV --summary '[owner: name] <state>' --next '<first step>' --owner <name, unique per session>. Pass the same --owner on every later checkpoint/close; others are rejected. A conflict or 'owned by' error means stop and ask the user (--takeover only with their approval). Trust found/ruled_out unless code disagrees.
 Return: same send form, back to the sender or a reviewer. The receiver does not close; whoever checks the done criteria closes.
-Parallel work: claim one task each before editing, check resume owned first, keep scope files disjoint (separate git worktrees if possible). A HANDOFF next releases ownership.
+Parallel work: claim one task each before editing, check resume owned first, keep scope files disjoint (one git worktree each). A HANDOFF next releases ownership.
 Focus is not needed; do not take over another task's focus.
-Worktrees have separate databases: use one agreed --root for all state commands, and do not attach verification run in a different tree.
+Linked worktrees share the main worktree's board (pass your own worktree as --root); verify and close from the tree that holds the change. task ID shows the sender's git_branch/git_head.

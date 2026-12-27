@@ -166,7 +166,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Output> {
     Ok(command.output()?)
 }
 
-fn git_ok(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_ok(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = git(root, args)?;
     if !output.status.success() {
         return Err("Git could not enumerate complete source state".into());

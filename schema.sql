@@ -122,7 +122,8 @@ CREATE INDEX tasks_by_kind_updated ON tasks(kind, updated_at DESC, id DESC);
 -- 1. Bind a process to one explicit canonical project root. Check identity
 --    before reads/writes; a moved/copied DB requires explicit rebinding.
 --    Store at <working-directory-root>/.devstate/state.db (gitignored), not
---    in the shared Git directory. Each clone/worktree has its own local state.
+--    in the shared Git directory. Each clone has its own local state; a linked
+--    worktree without one uses the main worktree's.
 --    Never ATTACH other project databases or fall back to global memory.
 -- 2. Mutations use WHERE id = ? AND revision = ?, increment revision and
 --    set updated_at. Zero changed rows means conflict: re-read, never overwrite.
