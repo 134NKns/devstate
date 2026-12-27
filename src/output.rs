@@ -18,6 +18,8 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
         Commands::Focus { .. } => "Focus updated",
         Commands::Checkpoint { .. } => "Checkpoint saved",
         Commands::Close { .. } => "Task closed",
+        Commands::Record { .. } => "Metrics recorded",
+        Commands::Stats => "Outcomes",
         Commands::Task { .. } => "Task",
         Commands::Tasks { .. } => "Tasks",
         Commands::Recent { .. } => "Recent work",
@@ -62,6 +64,29 @@ pub fn render(command: &Commands, value: &Value, styled: bool) -> String {
             field(&mut out, "Task ID", text(value, "id"));
             field(&mut out, "Revision", &number(&value["revision"]));
             field(&mut out, "Project rev", &number(&value["project_revision"]));
+        }
+        Commands::Record { .. } => {
+            field(&mut out, "Task ID", text(value, "id"));
+            field(&mut out, "Size", text(value, "size"));
+            field(&mut out, "Rework", &number(&value["rework"]));
+            field(&mut out, "Cause", text(value, "cause"));
+            field(&mut out, "Tokens", &format!("{} input | {} output | {}",
+                number(&value["input_tokens"]), number(&value["output_tokens"]), text(value, "usage_status")));
+        }
+        Commands::Stats => {
+            field(&mut out, "Recorded", &number(&value["recorded"]));
+            field(&mut out, "Unrecorded", &number(&value["done_without_record"]));
+            for (heading, key) in [("By size", "by_size"), ("By cause", "by_cause")] {
+                let groups = value[key].as_array().expect("stats always returns groups");
+                if groups.is_empty() { continue; }
+                writeln!(out, "\n  {heading}").unwrap();
+                for group in groups {
+                    writeln!(out, "    {:<10} {} task(s) | {} rework | {} first time | tokens {} in / {} out ({} task(s))",
+                        safe(text(group, "key")), number(&group["tasks"]), number(&group["rework"]),
+                        number(&group["first_time_right"]), number(&group["input_tokens"]),
+                        number(&group["output_tokens"]), number(&group["tasks_with_tokens"])).unwrap();
+                }
+            }
         }
         Commands::Focus { .. } => {
             field(&mut out, "Project", text(value, "name"));

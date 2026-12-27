@@ -93,6 +93,8 @@ Git exclude rules. Devstate never automatically runs tests, commits or pushes.
 | `tasks --status blocked --kind bug` | Filter work |
 | `recent` | Recently updated tasks across statuses |
 | `search "callback"` | Literal title/summary/notes search |
+| `record TASK_ID --size M --rework 1 --cause misread` | Record a task's outcome, also after close |
+| `stats` | Rework and token totals by size and cause |
 | `task TASK_ID` | Brief context, models, token totals and elapsed time |
 | `task TASK_ID --section notes` | Notes only |
 | `task TASK_ID --section evidence` | Verification evidence |
@@ -194,6 +196,7 @@ does not initialize project databases.
 | `devstate_checkpoint`, `devstate_close_task` | Persist/finish work with revisions |
 | `devstate_resume`, `devstate_task` | Focused context and optional detail sections |
 | `devstate_tasks`, `devstate_search` | List/filter/search local tasks |
+| `devstate_record`, `devstate_stats` | Record and total task outcomes |
 | `devstate_fingerprint` | Capture scoped source identity |
 | `devstate_register`, `devstate_unregister`, `devstate_overview` | Explicit project registry |
 | `devstate_guide` | Retrieve usage guidance without project access |
@@ -233,6 +236,14 @@ follow the user's language. Existing records are not auto-translated.
 Brief/detail projections, small lists and overview deduplication reduce payloads.
 Character budgets and binary/base64 encoding do not guarantee token savings.
 Actual model usage depends on the tokenizer, client and workflow.
+
+## Outcomes
+
+`devstate_record` (CLI `record`) stores, per task, its size (`S`/`M`/`L`), how
+many corrections the user asked for after it was reported done (`rework`), and
+the cause (`none`, `misread`, `regression`, `overbuild`, `other`). Recording
+again replaces the values. `stats` totals them per size and cause; done tasks
+without a record are counted separately as unknown.
 
 ## Verification
 
@@ -278,9 +289,9 @@ symlinks, submodules, non-UTF-8 paths and incomplete reads yield unknown identit
 - Latest checkpoint only; no event/session history, undo or source backup.
   For a live WAL DB use SQLite Online Backup API or `VACUUM INTO`; copying only
   `state.db` is not a reliable live backup.
-- Schema/reads support token totals, model names and usage coverage, but automatic
-  usage collection and a usage-update interface are not implemented. Missing
-  usage stays unknown. Elapsed time includes pauses/offline time.
+- Automatic usage collection is not implemented. `record` accepts token totals
+  and model names taken from an actual client report; otherwise usage stays
+  unknown. Elapsed time includes pauses/offline time.
 
 ## Development
 

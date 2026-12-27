@@ -61,6 +61,45 @@ pub struct CloseTask {
     pub not_required_reason: Option<String>,
 }
 
+/// Outcome of one task, recorded by the agent. May be recorded after close.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordMetrics {
+    pub id: String,
+    pub size: String,
+    /// Corrections requested after the work was reported finished.
+    pub rework: u32,
+    pub cause: String,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// Empty keeps the models already stored.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Metrics {
+    pub id: String,
+    pub size: String,
+    pub rework: u32,
+    pub cause: String,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub usage_status: String,
+    pub models_used: Vec<String>,
+}
+
+// Kept out of schema.sql and created on first write, so user_version stays 1
+// and older binaries can still open the database.
+const METRICS_TABLE: &str = "CREATE TABLE IF NOT EXISTS task_metrics (
+    task_id     TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    size        TEXT NOT NULL CHECK (size IN ('S', 'M', 'L')),
+    rework      INTEGER NOT NULL CHECK (rework >= 0),
+    cause       TEXT NOT NULL CHECK (cause IN ('none', 'misread', 'regression', 'overbuild', 'other')),
+    recorded_at INTEGER NOT NULL,
+    CHECK ((rework = 0) = (cause = 'none'))
+) STRICT";
+
 #[derive(Debug, serde::Serialize)]
 pub struct WriteResult {
     pub id: String,
@@ -203,6 +242,49 @@ impl Store {
             }
             Ok(WriteResult { id: close.id, revision: close.expected_revision + 1,
                 project_revision: project.revision + i64::from(focused) })
+        })
+    }
+
+    /// Replace one task's metrics with absolute values, so a retry cannot count
+    /// twice. Leaves the task's revision and timestamps alone.
+    // ponytail: no revision check, last write wins; add one if writers ever race.
+    pub fn record_metrics(&mut self, record: RecordMetrics) -> Result<Metrics> {
+        if (record.rework == 0) != (record.cause == "none") {
+            return Err("cause must be none exactly when rework is 0".into());
+        }
+        let mut models: Vec<&str> = record.models.iter().map(|model| model.trim()).collect();
+        if models.iter().any(|model| model.is_empty()) { return Err("model name cannot be empty".into()); }
+        models.sort_unstable();
+        models.dedup();
+        let models = if models.is_empty() { None } else { Some(serde_json::to_string(&models)?) };
+        let now = now_ms()?;
+        self.write_project(|tx, _project| {
+            tx.execute_batch(METRICS_TABLE)?;
+            let changed = tx.execute(
+                "UPDATE tasks SET input_tokens = coalesce(?1, input_tokens),
+                 output_tokens = coalesce(?2, output_tokens), models_used = coalesce(?3, models_used),
+                 usage_status = CASE
+                     WHEN coalesce(?1, input_tokens) IS NOT NULL AND coalesce(?2, output_tokens) IS NOT NULL THEN 'complete'
+                     WHEN coalesce(?1, input_tokens) IS NOT NULL OR coalesce(?2, output_tokens) IS NOT NULL THEN 'partial'
+                     ELSE 'unknown' END
+                 WHERE id = ?4",
+                params![record.input_tokens, record.output_tokens, models, record.id],
+            )?;
+            if changed != 1 { return Err("task not found in this project".into()); }
+            tx.execute(
+                "INSERT INTO task_metrics (task_id, size, rework, cause, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (task_id) DO UPDATE SET size = excluded.size, rework = excluded.rework,
+                 cause = excluded.cause, recorded_at = excluded.recorded_at",
+                params![record.id, record.size, record.rework, record.cause, now],
+            )?;
+            let (input_tokens, output_tokens, usage_status, models_used): (Option<i64>, Option<i64>, String, String) =
+                tx.query_row("SELECT input_tokens, output_tokens, usage_status, models_used FROM tasks WHERE id = ?1",
+                    params![record.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+            Ok(Metrics {
+                id: record.id, size: record.size, rework: record.rework, cause: record.cause,
+                input_tokens, output_tokens, usage_status, models_used: serde_json::from_str(&models_used)?,
+            })
         })
     }
 }

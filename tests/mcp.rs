@@ -55,7 +55,7 @@ fn lifecycle_discovery_and_notifications_are_protocol_only() {
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-11-25");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 16);
     let resume = tools.iter().find(|tool| tool["name"] == "devstate_resume").unwrap();
     assert_eq!(resume["inputSchema"]["required"][0], "root");
     assert_eq!(resume["annotations"]["readOnlyHint"], true);
@@ -194,4 +194,24 @@ fn mcp_writes_checkpoint_resume_and_close_with_revisions() {
     }
     assert_eq!(fallback["has_more"], false);
     assert_eq!(store.get_task(&task.id).unwrap().unwrap().checkpoint.status, "done");
+}
+
+#[test]
+fn mcp_record_stores_metrics_and_rejects_bad_input() {
+    use devstate::mutations::NewTask;
+    use devstate::store::Store;
+    let sandbox = Sandbox::new();
+    let mut store = Store::init(&sandbox.0, "metrics").unwrap();
+    let task = store.create_task(NewTask { title: "Measured".into(), kind: "task".into(), spec_path: None }).unwrap();
+    let mut messages = initialized();
+    messages.extend([
+        call(2, "devstate_record", json!({"root":sandbox.0,"id":task.id,"size":"S","rework":0,"cause":"none"})),
+        call(3, "devstate_record", json!({"root":sandbox.0,"id":task.id,"size":"S","rework":-1,"cause":"other"})),
+        call(4, "devstate_record", json!({"root":sandbox.0,"id":task.id,"size":"S","rework":1,"cause":"other","models":[1]})),
+    ]);
+    let replies = exchange(messages);
+    assert_eq!(replies[1]["result"]["structuredContent"]["rework"], 0);
+    assert_eq!(replies[1]["result"]["structuredContent"]["usage_status"], "unknown");
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["isError"], true);
 }

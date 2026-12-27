@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use devstate::queries::TaskCursor;
 use devstate::registry::Registry;
 use devstate::store::{Result, Store};
-use devstate::mutations::{NewTask, Checkpoint, CloseTask, Verification};
+use devstate::mutations::{NewTask, Checkpoint, CloseTask, RecordMetrics, Verification};
 
 mod output;
 mod mcp;
@@ -99,6 +99,21 @@ enum Commands {
         /// Explicit reason that verification is not required for this completion.
         #[arg(long)] reason: Option<String>,
     },
+    /// Record a task's rework and reported token usage; works after close.
+    Record {
+        id: String,
+        #[arg(long, value_parser = ["S", "M", "L"])] size: String,
+        /// Corrections requested after the work was reported finished.
+        #[arg(long)] rework: u32,
+        #[arg(long, value_parser = ["none", "misread", "regression", "overbuild", "other"])] cause: String,
+        /// Only from an actual client report such as /cost, never an estimate.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))] input_tokens: Option<i64>,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))] output_tokens: Option<i64>,
+        /// Repeat for each provider/model used.
+        #[arg(long)] model: Vec<String>,
+    },
+    /// Rework and token totals by task size and cause.
+    Stats,
     /// List tasks with optional filters and a JSON keyset cursor.
     Tasks {
         #[arg(long, value_parser = ["todo", "active", "blocked", "done", "cancelled"])]
@@ -208,6 +223,13 @@ fn run(cli: &Cli) -> Result<Value> {
             })?;
             Ok(serde_json::to_value(result)?)
         }
+        Commands::Record { id, size, rework, cause, input_tokens, output_tokens, model } => {
+            let result = Store::open(&cli.root)?.record_metrics(RecordMetrics {
+                id: id.clone(), size: size.clone(), rework: *rework, cause: cause.clone(),
+                input_tokens: *input_tokens, output_tokens: *output_tokens, models: model.clone(),
+            })?;
+            Ok(serde_json::to_value(result)?)
+        }
         Commands::Init { name } => {
             let store = Store::init(&cli.root, name)?;
             Ok(serde_json::to_value(store.project()?)?)
@@ -274,6 +296,7 @@ fn run(cli: &Cli) -> Result<Value> {
                         status.as_deref(), kind.as_deref(), *limit, cursor.as_ref(),
                     )?)?)
                 }
+                Commands::Stats => Ok(serde_json::to_value(store.stats()?)?),
                 Commands::Recent { limit } => Ok(serde_json::to_value(store.recent_tasks(*limit)?)?),
                 Commands::Search { text, limit } => Ok(serde_json::to_value(store.search_tasks(text, *limit)?)?),
                 Commands::Fingerprint => Ok(serde_json::to_value(store.capture_source()?)?),

@@ -305,3 +305,63 @@ fn cli_task_lifecycle_persists_between_processes() {
     assert!(success(&sandbox.0, &["resume"])["task"].is_null());
     assert_eq!(success(&sandbox.0, &["task", id])["task"]["checkpoint"]["status"], "done");
 }
+
+#[test]
+fn record_replaces_metrics_on_a_closed_task_without_touching_revision() {
+    let sandbox = Sandbox::new();
+    sandbox.init();
+    let created = success(&sandbox.0, &["create", "--title", "Measured"]);
+    let id = created["id"].as_str().unwrap();
+    success(&sandbox.0, &["close", id, "--revision", "1", "--project-revision", "1",
+        "--status", "cancelled", "--summary", "closed"]);
+
+    let first = success(&sandbox.0, &["record", id, "--size", "M", "--rework", "2",
+        "--cause", "misread", "--input-tokens", "100"]);
+    assert_eq!(first["usage_status"], "partial");
+    let second = success(&sandbox.0, &["record", id, "--size", "M", "--rework", "3",
+        "--cause", "misread", "--output-tokens", "40", "--model", "b/x", "--model", "a/y", "--model", "b/x"]);
+    assert_eq!(second["rework"], 3);
+    assert_eq!(second["input_tokens"], 100);
+    assert_eq!(second["usage_status"], "complete");
+    assert_eq!(second["models_used"], serde_json::json!(["a/y", "b/x"]));
+
+    let conn = Connection::open(sandbox.0.join(".devstate/state.db")).unwrap();
+    let stored: (i64, i64, i64) = conn.query_row(
+        "SELECT (SELECT count(*) FROM task_metrics), (SELECT revision FROM tasks),
+         (SELECT user_version FROM pragma_user_version)", [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+    assert_eq!(stored, (1, 2, 1));
+
+    for args in [
+        ["record", id, "--size", "S", "--rework", "0", "--cause", "misread"],
+        ["record", "missing", "--size", "S", "--rework", "0", "--cause", "none"],
+    ] {
+        assert_eq!(run(&sandbox.0, &args).status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
+fn stats_counts_unrecorded_as_unknown_and_sums_only_complete_usage() {
+    let sandbox = Sandbox::new();
+    sandbox.init();
+    let empty = success(&sandbox.0, &["stats"]);
+    assert_eq!(empty["recorded"], 0);
+    assert_eq!(empty["by_size"], serde_json::json!([]));
+
+    let ids: Vec<String> = ["one", "two", "three"].iter()
+        .map(|title| success(&sandbox.0, &["create", "--title", title])["id"].as_str().unwrap().to_owned())
+        .collect();
+    success(&sandbox.0, &["close", &ids[2], "--revision", "1", "--project-revision", "1",
+        "--summary", "done", "--reason", "docs only"]);
+    success(&sandbox.0, &["record", &ids[0], "--size", "M", "--rework", "0", "--cause", "none",
+        "--input-tokens", "100", "--output-tokens", "10"]);
+    success(&sandbox.0, &["record", &ids[1], "--size", "M", "--rework", "2", "--cause", "misread",
+        "--input-tokens", "999"]);
+
+    let stats = success(&sandbox.0, &["stats"]);
+    assert_eq!(stats["recorded"], 2);
+    assert_eq!(stats["done_without_record"], 1);
+    assert_eq!(stats["by_size"], serde_json::json!([{"key":"M","tasks":2,"rework":2,"first_time_right":1,
+        "tasks_with_tokens":1,"input_tokens":100,"output_tokens":10}]));
+    assert_eq!(stats["by_cause"].as_array().unwrap().len(), 2);
+}

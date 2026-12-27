@@ -107,6 +107,29 @@ pub struct TaskCursor {
     pub id: String,
 }
 
+/// Totals for one size or one cause.
+#[derive(Debug, serde::Serialize)]
+pub struct StatGroup {
+    pub key: String,
+    pub tasks: i64,
+    pub rework: i64,
+    /// Tasks with no correction at all.
+    pub first_time_right: i64,
+    /// Token sums cover only the tasks counted in `tasks_with_tokens`.
+    pub tasks_with_tokens: i64,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Stats {
+    pub recorded: i64,
+    /// Done tasks nobody recorded: their outcome is unknown, not zero.
+    pub done_without_record: i64,
+    pub by_size: Vec<StatGroup>,
+    pub by_cause: Vec<StatGroup>,
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct TaskPage {
     pub items: Vec<TaskListItem>,
@@ -162,6 +185,40 @@ impl Store {
     /// Literal substring search over title/summary/notes, newest first.
     /// SQLite lower() folds ASCII only; Thai matching is literal, not stemming.
     /// '%' and '_' have no wildcard meaning. No FTS or unbounded results.
+    /// Outcome totals for this project.
+    pub fn stats(&self) -> Result<Stats> {
+        self.read_project(|conn, _project| {
+            // The table appears on first record; read-only opens never create it.
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_metrics')",
+                [], |row| row.get(0))?;
+            let done: i64 = conn.query_row("SELECT count(*) FROM tasks WHERE status = 'done'", [], |row| row.get(0))?;
+            if !exists {
+                return Ok(Stats { recorded: 0, done_without_record: done, by_size: vec![], by_cause: vec![] });
+            }
+            let (recorded, done_recorded): (i64, i64) = conn.query_row(
+                "SELECT count(*), count(*) FILTER (WHERE t.status = 'done')
+                 FROM task_metrics m JOIN tasks t ON t.id = m.task_id",
+                [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let groups = |column: &str| -> Result<Vec<StatGroup>> {
+                let sql = format!("SELECT m.{column}, count(*), sum(m.rework), count(*) FILTER (WHERE m.rework = 0),
+                    count(*) FILTER (WHERE t.usage_status = 'complete'),
+                    sum(t.input_tokens) FILTER (WHERE t.usage_status = 'complete'),
+                    sum(t.output_tokens) FILTER (WHERE t.usage_status = 'complete')
+                    FROM task_metrics m JOIN tasks t ON t.id = m.task_id
+                    GROUP BY m.{column} ORDER BY m.{column}");
+                let mut statement = conn.prepare(&sql)?;
+                let rows = statement.query_map([], |row| Ok(StatGroup {
+                    key: row.get(0)?, tasks: row.get(1)?, rework: row.get(2)?, first_time_right: row.get(3)?,
+                    tasks_with_tokens: row.get(4)?, input_tokens: row.get(5)?, output_tokens: row.get(6)?,
+                }))?;
+                Ok(rows.collect::<std::result::Result<_, _>>()?)
+            };
+            Ok(Stats { recorded, done_without_record: done - done_recorded,
+                by_size: groups("size")?, by_cause: groups("cause")? })
+        })
+    }
+
     pub fn search_tasks(&self, text: &str, limit: u32) -> Result<SearchResults> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 200 {

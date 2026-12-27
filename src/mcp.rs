@@ -136,6 +136,16 @@ fn tools() -> Vec<Value> {
             json!({"root":root,"id":string,"expected_revision":revision,"expected_project_revision":revision,
                 "summary":{"type":"string","maxLength":1200},"status":{"type":"string","enum":["done","cancelled"]},"not_required_reason":string}),
             &["root","id","expected_revision","expected_project_revision","summary","status"], false, false),
+        tool("devstate_record", "After the user accepts or corrects finished work, record its outcome; call again if more corrections follow. rework = corrections the user asked for after you reported done. Tokens only from an actual client usage report, never estimated; omit when unknown. Works on closed tasks.",
+            json!({"root":root,"id":string,"size":{"type":"string","enum":["S","M","L"]},
+                "rework":{"type":"integer","minimum":0,"maximum":1000},
+                "cause":{"type":"string","enum":["none","misread","regression","overbuild","other"]},
+                "input_tokens":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                "output_tokens":{"type":"integer","minimum":0,"maximum":i64::MAX},
+                "models":{"type":"array","items":{"type":"string"}}}),
+            &["root","id","size","rework","cause"], false, true),
+        tool("devstate_stats", "Rework and token totals by task size and cause for one project.",
+            json!({"root":root}), &["root"], true, true),
         tool("devstate_guide", "Retrieve devstate usage guidance only; no project memory or DB access.",
             json!({"query":{"type":"string","default":"start"},"limit":{"type":"integer","minimum":1,"maximum":5,"default":2}}), &[], true, true),
         tool("devstate_init", "Initialize a project DB once; never overwrite.",
@@ -168,7 +178,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str], rea
         "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
         "outputSchema":{"type":"object","additionalProperties":true},
         "annotations":{"readOnlyHint":read_only,"idempotentHint":idempotent,
-            "destructiveHint":matches!(name, "devstate_unregister" | "devstate_checkpoint" | "devstate_close_task"),"openWorldHint":false}})
+            "destructiveHint":matches!(name, "devstate_unregister" | "devstate_checkpoint" | "devstate_close_task" | "devstate_record"),"openWorldHint":false}})
 }
 
 fn validate(args: &Value, schema: &Value) -> Result<()> {
@@ -189,6 +199,7 @@ fn validate(args: &Value, schema: &Value) -> Result<()> {
                 && number <= rule["maximum"].as_u64().unwrap_or(u64::MAX)),
             Some("boolean") => value.is_boolean(),
             Some("object") => value.is_object(),
+            Some("array") => value.is_array(),
             _ => false,
         };
         if !valid { return Err(format!("invalid argument: {key}").into()); }
@@ -205,7 +216,7 @@ fn validate(args: &Value, schema: &Value) -> Result<()> {
 }
 
 fn execute(name: &str, args: &Value) -> Result<Value> {
-    if matches!(name, "devstate_create_task" | "devstate_set_focus" | "devstate_checkpoint" | "devstate_close_task") {
+    if matches!(name, "devstate_create_task" | "devstate_set_focus" | "devstate_checkpoint" | "devstate_close_task" | "devstate_record") {
         let mut store = Store::open(args["root"].as_str().ok_or("root required")?)?;
         let mut body = args.clone();
         body.as_object_mut().expect("validated arguments").remove("root");
@@ -213,6 +224,7 @@ fn execute(name: &str, args: &Value) -> Result<Value> {
             "devstate_create_task" => Ok(serde_json::to_value(store.create_task(serde_json::from_value(body)?)?)?),
             "devstate_checkpoint" => Ok(serde_json::to_value(store.checkpoint(serde_json::from_value(body)?)?)?),
             "devstate_close_task" => Ok(serde_json::to_value(store.close_task(serde_json::from_value(body)?)?)?),
+            "devstate_record" => Ok(serde_json::to_value(store.record_metrics(serde_json::from_value(body)?)?)?),
             _ => {
                 #[derive(serde::Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -239,6 +251,7 @@ fn execute(name: &str, args: &Value) -> Result<Value> {
         },
         "devstate_search" => Commands::Search { text: required("text")?, limit },
         "devstate_fingerprint" => Commands::Fingerprint,
+        "devstate_stats" => Commands::Stats,
         "devstate_overview" => Commands::Overview { limit, cursor: string("cursor") },
         "devstate_register" => Commands::Register,
         "devstate_unregister" => Commands::Unregister { saved_root: required("saved_root")? },
